@@ -1,0 +1,64 @@
+networks:
+  mcp-network:
+    driver: bridge
+
+services:
+  # MCP Toolbox Server
+  mcp-toolbox:
+    image: us-central1-docker.pkg.dev/database-toolbox/toolbox/toolbox:latest
+    container_name: mcp-toolbox
+    ports:
+      - "5000:5000"
+    volumes:
+      - ./tools.yaml:/app/tools.yaml
+    command: 
+      - --tools-file
+      - /app/tools.yaml
+      - --address
+      - "0.0.0.0"
+      - --ui
+    env_file:
+      - .env
+    networks:
+      - mcp-network
+    restart: unless-stopped
+
+  # Mastra Application (Node.js)
+  mastra-app:
+    image: node:24-alpine
+    container_name: mastra-app
+    working_dir: /app
+    ports:
+      - "4111:4111"
+    volumes:
+      - ./:/app
+      - ./.env:/app/.env
+    command: sh -c "npm install && npm run dev"
+    env_file:
+      - .env
+    environment:
+      - NODE_ENV=development
+    networks:
+      - mcp-network
+    depends_on:
+      - mcp-toolbox
+    restart: unless-stopped
+    stdin_open: true
+    tty: true
+
+  # MCP Inspector
+  mcp-inspector:
+    image: node:24-alpine
+    container_name: mcp-inspector
+    ports:
+      - "6277:6277"
+      - "6274:6274"
+    environment:
+    - HOST=0.0.0.0
+    - DANGEROUSLY_OMIT_AUTH=true
+    command: npx -y @modelcontextprotocol/inspector
+    networks:
+      - mcp-network
+    depends_on:
+      - mcp-toolbox
+    restart: unless-stopped

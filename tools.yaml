@@ -1,0 +1,168 @@
+sources:
+  my-mssql-source:
+    kind: mssql
+    host: ${SQL_HOST}
+    port: ${SQL_PORT}
+    database: ${SQL_DATABASE}
+    user: ${SQL_USER}
+    password: ${SQL_PASSWORD}
+
+tools:
+  get-database-schema:
+    kind: mssql-sql
+    source: my-mssql-source
+    statement: |
+      SELECT 
+          s.name AS schema_name,
+          t.name AS table_name,
+          c.name AS column_name,
+          c.column_id AS ordinal_position,
+          TYPE_NAME(c.user_type_id) AS data_type,
+          c.max_length,
+          c.precision,
+          c.scale,
+          c.is_nullable,
+          c.is_identity,
+          CASE WHEN pk.column_id IS NOT NULL THEN 1 ELSE 0 END AS is_primary_key,
+          CASE WHEN fk.parent_column_id IS NOT NULL THEN 1 ELSE 0 END AS is_foreign_key,
+          OBJECT_SCHEMA_NAME(fk.referenced_object_id) AS fk_referenced_schema,
+          OBJECT_NAME(fk.referenced_object_id) AS fk_referenced_table,
+          fk_col.name AS fk_referenced_column,
+          CAST(ep.value AS NVARCHAR(500)) AS column_description
+      FROM sys.schemas s
+      INNER JOIN sys.tables t ON s.schema_id = t.schema_id
+      INNER JOIN sys.columns c ON t.object_id = c.object_id
+      LEFT JOIN (
+          SELECT ic.object_id, ic.column_id
+          FROM sys.indexes i
+          INNER JOIN sys.index_columns ic ON i.object_id = ic.object_id AND i.index_id = ic.index_id
+          WHERE i.is_primary_key = 1
+      ) pk ON c.object_id = pk.object_id AND c.column_id = pk.column_id
+      LEFT JOIN sys.foreign_key_columns fk ON c.object_id = fk.parent_object_id AND c.column_id = fk.parent_column_id
+      LEFT JOIN sys.columns fk_col ON fk.referenced_object_id = fk_col.object_id AND fk.referenced_column_id = fk_col.column_id
+      LEFT JOIN sys.extended_properties ep ON t.object_id = ep.major_id AND c.column_id = ep.minor_id AND ep.name = 'MS_Description'
+      WHERE t.type = 'U'
+      ORDER BY s.name, t.name, c.column_id;
+    parameters: []
+    description: |
+      Retrieves complete database schema metadata for all tables. Returns:
+      - Schema and table names
+      - Column details: name, position, data type, length, precision, scale
+      - Constraints: nullable, identity, primary key, foreign key relationships
+      - Foreign key references: target schema, table, and column
+      - Column descriptions (if available via extended properties)
+      
+      Use this to understand table structures, relationships, and data types before writing queries.
+  get-table-schema:
+    kind: mssql-sql
+    source: my-mssql-source
+    description: Get detailed schema for a specific table including all columns, constraints, and relationships
+    templateParameters:
+      - name: table_name
+        type: string
+        description: Name of the table (without schema prefix)
+    statement: |
+      SELECT 
+          s.name AS schema_name,
+          t.name AS table_name,
+          c.name AS column_name,
+          c.column_id AS position,
+          TYPE_NAME(c.user_type_id) AS data_type,
+          c.max_length,
+          c.precision,
+          c.scale,
+          c.is_nullable,
+          c.is_identity,
+          CASE WHEN pk.column_id IS NOT NULL THEN 1 ELSE 0 END AS is_pk,
+          CASE WHEN fk.parent_column_id IS NOT NULL THEN 1 ELSE 0 END AS is_fk,
+          OBJECT_NAME(fk.referenced_object_id) AS fk_table,
+          fk_col.name AS fk_column
+      FROM sys.schemas s
+      INNER JOIN sys.tables t ON s.schema_id = t.schema_id
+      INNER JOIN sys.columns c ON t.object_id = c.object_id
+      LEFT JOIN (
+          SELECT ic.object_id, ic.column_id
+          FROM sys.indexes i
+          INNER JOIN sys.index_columns ic ON i.object_id = ic.object_id AND i.index_id = ic.index_id
+          WHERE i.is_primary_key = 1
+      ) pk ON c.object_id = pk.object_id AND c.column_id = pk.column_id
+      LEFT JOIN sys.foreign_key_columns fk ON c.object_id = fk.parent_object_id AND c.column_id = fk.parent_column_id
+      LEFT JOIN sys.columns fk_col ON fk.referenced_object_id = fk_col.object_id AND fk.referenced_column_id = fk_col.column_id
+      WHERE t.name = '{{.table_name}}'
+      ORDER BY c.column_id;
+  get-table-relationships:
+    kind: mssql-sql
+    source: my-mssql-source
+    description: Get all foreign key relationships showing how tables connect to each other
+    statement: |
+      SELECT 
+          OBJECT_SCHEMA_NAME(fk.parent_object_id) AS from_schema,
+          OBJECT_NAME(fk.parent_object_id) AS from_table,
+          COL_NAME(fk.parent_object_id, fkc.parent_column_id) AS from_column,
+          OBJECT_SCHEMA_NAME(fk.referenced_object_id) AS to_schema,
+          OBJECT_NAME(fk.referenced_object_id) AS to_table,
+          COL_NAME(fk.referenced_object_id, fkc.referenced_column_id) AS to_column,
+          fk.name AS constraint_name
+      FROM sys.foreign_keys fk
+      INNER JOIN sys.foreign_key_columns fkc ON fk.object_id = fkc.constraint_object_id
+      ORDER BY from_schema, from_table, to_table;
+    parameters: []
+  execute-sql:
+    kind: mssql-sql
+    source: my-mssql-source
+    description: Execute a custom SQL query
+    templateParameters:
+      - name: sql
+        type: string
+        description: SQL query to execute (SELECT only recommended)
+    statement: |
+      {{ .sql }}
+  get-all-tables:
+    kind: mssql-sql
+    source: my-mssql-source
+    statement: |
+      SELECT 
+          s.name AS schema_name,
+          t.name AS table_name,
+          COUNT(c.column_id) AS column_count,
+          CAST(ep.value AS NVARCHAR(500)) AS table_description
+      FROM sys.schemas s
+      INNER JOIN sys.tables t ON s.schema_id = t.schema_id
+      LEFT JOIN sys.columns c ON t.object_id = c.object_id
+      LEFT JOIN sys.extended_properties ep 
+          ON t.object_id = ep.major_id 
+          AND ep.minor_id = 0 
+          AND ep.name = 'MS_Description'
+      WHERE t.type = 'U'
+      GROUP BY s.name, t.name, ep.value
+      ORDER BY s.name, t.name;
+    parameters: []
+    description: |
+      Lists all tables in the database with basic information. Returns:
+      - Schema name (e.g., dbo, custom schemas)
+      - Table name
+      - Column count (number of columns in each table)
+      - Table description (if available)
+      
+      Use this tool first when exploring the database or when you need to:
+      - Discover what tables exist
+      - Find the correct table name before querying
+      - Get an overview before diving into detailed schema
+      
+      After finding relevant tables, use get-table-schema for detailed column information.
+  get-earliest-employees:
+    kind: mssql-sql
+    source: my-mssql-source
+    statement: |
+      SELECT TOP 5
+        CAST(e.EMP_NAME AS NVARCHAR(4000)) AS EMP_NAME,
+        CAST(d.DEPT_NAME AS NVARCHAR(4000)) AS DEPT_NAME,
+        e.JOIN_DATE
+      FROM M_EMPLOYEE e
+      JOIN R_EMP_DEPT red ON e.EMP_ID = red.EMP_ID
+      JOIN M_DEPARTMENT d ON red.DEPT_ID = d.DEPT_ID
+      WHERE e.RETIRE_DATE IS NULL
+        AND red.TO_DATE IS NULL
+      ORDER BY e.JOIN_DATE ASC;
+    parameters: []
+    description: Get the 5 earliest employees
